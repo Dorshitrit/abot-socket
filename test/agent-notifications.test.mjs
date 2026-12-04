@@ -1,3 +1,4 @@
+import { removeRuntimePairingSchema } from './runtime-pairing-schema-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AuthDatabase } from '../src/auth/auth-database.mjs';
@@ -143,12 +144,13 @@ test('v4 migration preserves pairing, tokens, existing notification identity and
   f.database.prepare('UPDATE notification_outbox SET attempts = 2, next_at = ?').run(f.now() + 30_000);
   await f.service.close();
   restoreLegacyNotificationSchema(f.database);
+  removeRuntimePairingSchema(f.database);
   f.database.prepare('PRAGMA user_version = 4').run();
   const database = new AuthDatabase(f.stateDirectory);
   const auth = new AuthService({ database, now: f.now });
   const service = new NotificationService({ database, now: f.now, delivery: f.delivery });
   try {
-    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 5);
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 7);
     assert.equal(database.ownerId, owner); assert.equal(database.tokenSalt, salt);
     assert.equal(auth.authenticate(phone.token).sessionId, phone.session.id);
     assert.ok(auth.redeemPairing(pending, 'migration').token);

@@ -14,6 +14,7 @@ export function runCli(args, { env = process.env, out = console.log, error = con
   if (!command || command === '--help' || command === 'help') { out(USAGE); return 0; }
   try {
     if (command === 'add-runtime') return runRuntimeEnrollment(rest, { env, out, error });
+    if (command === 'invite-runtime') return runRuntimeEnrollment(rest, { env, out, error }, true);
     if (command === 'review-setup') {
       const result = createReviewDemoInstallation(parseReviewDemoArguments(rest));
       out(`Created isolated review demo files in ${JSON.stringify(result.directory)}.`);

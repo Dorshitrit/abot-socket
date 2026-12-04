@@ -1,4 +1,4 @@
-import { addRuntime } from '../setup/runtime-enrollment.mjs';
+import { addRuntime, inviteRuntime } from '../setup/runtime-enrollment.mjs';
 
 function parseRuntimeEnrollment(args) {
   const options = {};
@@ -15,17 +15,22 @@ function parseRuntimeEnrollment(args) {
   return options;
 }
 
-export function runRuntimeEnrollment(args, { env, out, error }) {
+export function runRuntimeEnrollment(args, { env, out, error }, existing = false) {
   try {
-    const result = addRuntime(parseRuntimeEnrollment(args), env);
-    out(`Added Runtime ${JSON.stringify(result.runtimeId)} with ask permission.`);
+    const result = (existing ? inviteRuntime : addRuntime)(parseRuntimeEnrollment(args), env);
+    out(`Created a one-use Runtime invitation for ${JSON.stringify(result.runtimeId)}.`);
     out(`Private connection file: ${JSON.stringify(result.runtimeConnectionPath)}`);
     out('Existing computers and phone pairings were preserved. No service was started or restarted.');
-    out('Restart the configured Socket service deliberately to load the new grant, then import the private connection file on the new computer.');
+    out('Restart the configured Socket service deliberately, then import the private connection file within five minutes.');
+    out('Use invite-runtime for a fresh invitation after expiry. An existing enrolled computer key is never replaced by an invitation.');
     return 0;
   } catch (failure) {
     if (failure.code === 'runtime_id_exists') {
       error('That Runtime ID already exists. Choose a different ID; existing grants were not changed.');
+      return 1;
+    }
+    if (failure.code === 'runtime_id_missing') {
+      error('That Runtime ID does not exist. Use add-runtime for a new computer.');
       return 1;
     }
     if (failure.code === 'enrollment_committed_unconfirmed') {

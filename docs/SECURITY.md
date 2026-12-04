@@ -20,8 +20,13 @@ represents that owner; this is not tenant isolation for unrelated users.
   expiry close existing WebSockets. At most 10 active device sessions are allowed.
 - The app binds credentials to the selected HTTPS origin in iOS Keychain and
   refuses redirects. The pairing key is temporary, not a permanent shared key.
-- Runtime tokens are separate and bound to one runtime ID. Only their SHA-256
-  digest is in server configuration. Never put a runtime token into the app.
+- New Runtime JSON handoffs are five-minute, one-use enrollment invitations.
+  The computer creates its own Ed25519 transport key and proves possession for
+  each connection. Only its public key is stored by Socket; the handoff contains
+  no durable computer credential. Protect an unused invitation against theft.
+  Legacy Runtime token hashes remain supported until that ID enrolls; successful
+  enrollment permanently fences legacy bearer and closes its existing connection.
+  Neither transport credential grants phone execution authority or belongs in the app.
 - Configuration is private; state directories are 0700 and files 0600. State
   symlinks, unexpected entries and unsafe ownership/permissions are rejected.
   Keep installation files outside source, and never log codes, keys or bodies.
@@ -35,10 +40,30 @@ represents that owner; this is not tenant isolation for unrelated users.
 
 ## Trusted components
 
-The relay, its local reverse proxy and runtime computers are trusted. There is no
-email delivery or third-party identity provider. HTTPS/WSS protects transport;
-the relay can read routed messages and attachments. This is not end-to-end
-encryption against its operator or a compromised relay host.
+Runtime identity records and configuration are security state. Preserve the stable
+`identityGeneration` during invitation reissue, and retain the database through
+upgrades. An older configuration must not revive a previously enrolled bearer;
+the persistent identity row prevents that downgrade. Restoring an old database
+can remove this protection and is not a supported rollback after enrollment.
+Removing/readding an enrolled ID never replaces its key automatically. A lost key
+requires deliberate operator recovery; use a fresh Runtime ID and explicitly
+re-pair its phone, or restore the same protected computer key from an appropriate
+backup. Do not erase identity rows or downgrade schemas to bypass enrollment.
+
+The relay and its local reverse proxy remain trusted for content confidentiality
+and availability. Legacy runtimes also trust them for execution authority.
+There is no email delivery or third-party identity provider. HTTPS/WSS protects
+transport; the relay can read routed messages and attachments. This is not
+end-to-end encryption against its operator or a compromised relay host.
+
+With the coordinated Runtime 2.6.0 phone-authority protocol, the runtime computer
+independently verifies a locally pinned phone identity for remote operations.
+The relay does not possess the phone signing key or local pairing secret, cannot
+approve a device, and cannot confer execution authority. Local UI and locally
+scheduled work retain their independent authorization. Existing app-entry
+biometrics or device passcode unlock automatic signing in the phone app; this
+does not add a prompt to each command. These endpoint guarantees require the
+matching runtime and app; Socket transport alone cannot establish them.
 
 Follow [the proxy requirements](SELF-HOSTING.md#3-configure-https-and-the-proxy-boundary).
 The listener is private loopback. Proxy headers must be overwritten by a trusted
@@ -47,7 +72,7 @@ exists. CDN chains require a separate trusted-peer policy.
 
 ## Permission and routing limits
 
-Runtime grants limit the permitted tool modes; `ask` is the setup default.
+For legacy routes, runtime grants limit the permitted tool modes; `ask` is the setup default.
 Requests and responses are bound to their runtime connection and private
 correlation. Clients cannot use this relay to call generic runtime administration,
 restart, or scheduling. Session deletion/clearing is limited to three validated
@@ -70,6 +95,16 @@ against its current wait; a session snapshot is not approval authority.
 The relay does not automatically retry uncertain operations, restore approval
 authority from historical events, or provide exactly-once execution. After a
 disconnect, reconcile against runtime history before resubmission.
+
+For phone-authority routes, the endpoint owns command allowlists, permissions,
+approval validation and replay protection. Socket forwards the exact signed
+payload and accepts responses only from the currently bound runtime connection.
+At most 32 active/detached channels are retained per runtime. Idle closes retire
+the runtime challenge; closes with uncertain or accepted work are deferred for
+bounded notification observation. Notification metadata cannot route a command,
+restore a channel, or authorize an approval. Device revocation removes both
+delivery routes and retained notification ownership. See the
+[phone-authority transport contract](PROTOCOL.md#phone-authority-transport).
 
 ## SPARK chat boundary
 
@@ -114,3 +149,25 @@ proxy, domain, or real client/runtime behavior.
 Package publication is not a claim of a completed independent security
 audit. When investigating a problem, use synthetic credentials and redact
 configuration, tokens, codes, and conversation content from reports.
+
+## Unified invitation boundary
+
+Only an authenticated, registered Runtime connection can mint a weak invitation
+for its own Runtime ID. The Socket cannot request a different target or learn the
+strong Runtime secret through this API. The combined QR must originate in the
+trusted local Runtime UI: a Socket-created QR cannot establish trust against a
+compromised Socket. No end-to-end confidentiality is claimed.
+
+Scoped phone credentials persist an explicit Runtime allowlist. HTTP discovery,
+WebSocket admission, presence and notification writes use that scope; Agent
+fanout also checks when the grant was issued. Scoped sessions cannot enumerate or
+revoke other device sessions. Operator-issued owner credentials keep their prior
+access. Adding another computer with an existing bearer extends its current
+session without minting/replacing a token or conferring execution authority.
+
+Scoped and operator redemption share the existing durable attempt quota and
+salted code verification. Codes expire after five minutes; consumed scoped
+receipts are retryable only by the same authenticated device and expire with the
+original challenge. Stored device credentials remain salted hashes. A response
+lost before a new device token is saved cannot be recovered by claiming an ID;
+clients preserve the unknown result and request a new QR explicitly.

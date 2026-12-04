@@ -14,7 +14,7 @@ POSIX ownership/permissions and does not support Windows server installation.
 Install the command from the official npm registry:
 
 ```sh
-npm install --global @abot-ai/socket@0.3.0
+npm install --global @abot-ai/socket@0.4.0
 abot-socket --version
 abot-socket setup
 ```
@@ -22,7 +22,7 @@ abot-socket setup
 Prefer an explicit version for server upgrades. An installed package uses the
 `abot-socket` command; it does not require a Git checkout or `npm ci`.
 For an existing installation, retain its configuration and follow the
-[state backup and schema upgrade guide](MIGRATION.md#agent-notification-schema-upgrade)
+[state backup and schema upgrade guide](MIGRATION.md#runtime-identity-schema-upgrade)
 before replacing the package. `setup` prepares a new configuration; it does not
 migrate or overwrite an existing one.
 
@@ -39,7 +39,7 @@ npm run check-package -- /tmp/abot-socket-pack.json
 Then install that tarball (or a verified local tarball you already have):
 
 ```sh
-npm install --global ./abot-ai-socket-0.3.0.tgz
+npm install --global ./abot-ai-socket-0.4.0.tgz
 abot-socket --version
 abot-socket setup
 ```
@@ -66,7 +66,7 @@ Setup creates a new directory with mode `0700` and private files with mode `0600
 | Output | Purpose |
 | --- | --- |
 | `config.json` | HTTPS origin, listener port, state location and runtime grants containing token hashes. |
-| `runtime-connection.json` | Bridge URL, runtime identity and secret; transfer only to the runtime computer. |
+| `runtime-connection.json` | Bridge URL, Runtime ID and five-minute one-use enrollment invitation; transfer only to the runtime computer. |
 | `state/auth.sqlite3` | Pairing state, device credentials, notification metadata and pending delivery state. |
 | `deployment/` | Reviewable Linux service/proxy plan, when selected in the interactive wizard. |
 
@@ -121,12 +121,18 @@ legacy `SOCKET_V2_CONFIG` alias retain their existing precedence/conflict checks
 ## Connect runtime, then pair the app
 
 Privately transfer `runtime-connection.json` to the intended runtime computer.
-Configure its existing bridge with the generated `agentBridgeUrl`, `runtimeId`
-and `runtimeToken`, using that runtime version's documented configuration names.
-The file is a credential handoff, not a replacement runtime configuration or a
-second bridge process. This is separate from app pairing; the runtime secret
-must never go into the app.
-No runtime source changes are required by this installer.
+Import the complete JSON through a Runtime supporting `abot-runtime-enrollment`
+version 1. The Runtime saves its own computer key, enrolls once, and subsequently
+authenticates with that key. Do not copy individual invitation fields into legacy
+token configuration or enter them in the phone app. Existing legacy Runtime
+connections remain supported until they migrate; an old Runtime needs an update
+to use a new invitation.
+
+The invitation expires five minutes after setup. If server deployment took longer,
+run `abot-socket invite-runtime --runtime-id <id> --output <new-private-directory>`
+with the intended `--config`, restart Socket deliberately, and import that fresh
+file. See [migration](MIGRATION.md#runtime-identity-schema-upgrade) before converting
+an existing computer. App pairing and execution authorization remain independent.
 
 Recoverable approvals and continuation of computer-created requests require a
 compatible app and a runtime advertising `request_approvals_v1`. SPARK companion

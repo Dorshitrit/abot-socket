@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { RelayRuntimePairing } from './relay-runtime-pairing.mjs';
 import { normalizeClientCommand, expectedResponseType } from '../protocol/protocol.mjs';
 import { createRelayClient, admitRelayCommand } from './relay-client-admission.mjs';
 import { RelayCorrelations } from './relay-correlations.mjs';
 import { RelayAgentNotifications } from './relay-agent-notifications.mjs';
 import { RelayRequests } from './relay-requests.mjs';
 import { RelayApprovals } from './relay-approvals.mjs';
+import { RelayRemoteAuthority } from './relay-remote-authority.mjs';
+import { REMOTE_AUTHORITY_FEATURE, isRemoteAuthorityCommand } from '../protocol/remote-authority-protocol.mjs';
 import { AGENTS_FEATURE, isAgentCommand } from '../protocol/agents-protocol.mjs';
 import { isApprovalCommand } from '../protocol/approval-protocol.mjs';
 import { assertSparkChatSupported } from '../protocol/spark-chat-protocol.mjs';
@@ -13,7 +16,7 @@ import { isBoundedRuntimeFrame, isRelayId, parseRuntimeRegistration,
   validateRuntimeGrant, relayError } from './relay-runtime-registration.mjs';
 
 export class Relay {
-  constructor({ now = Date.now, send, close, observeRequest, observeAgentNotification, ownership, isClientAuthorized = () => true }) {
+  constructor({ now = Date.now, send, close, observeRequest, observeAgentNotification, ownership, auth, publicOrigin, isClientAuthorized = () => true }) {
     this.now = now;
     this.isClientAuthorized = isClientAuthorized;
     this.send = send;
@@ -22,6 +25,13 @@ export class Relay {
     this.clients = new Map();
     this.runtimes = new Map();
     this.runtimePeers = new Map();
+    this.runtimePairing = new RelayRuntimePairing({ now, auth, publicOrigin,
+      transmit: (peer, body) => this.transmit(peer, body) });
+    this.authority = new RelayRemoteAuthority({ now, observe: observeRequest,
+      transmit: (peer, body) => this.transmit(peer, body),
+      deliver: (client, body) => this.deliver(client, body),
+      connected: client => this.clients.get(client.peer) === client && this.isClientAuthorized(client),
+      error: (client, runtime, id, code) => this.error(client.peer, id, runtime.runtimeId, code) });
     this.agentNotifications = new RelayAgentNotifications({ now, observe: observeAgentNotification,
       transmit: (peer, body) => this.transmit(peer, body) });
     this.requests = new RelayRequests({ now, ownership, observe: observeRequest,
@@ -115,7 +125,7 @@ export class Relay {
     Object.assign(runtime, registration, { registered: true });
     const reply = { type: 'registered', agentId: runtime.runtimeId, ok: true,
       modelCatalog: { accepted: true, source: runtime.modelCatalog ? 'runtime' : 'legacy' },
-      features: runtime.features, ...this.agentNotifications.registration(runtime) };
+      features: runtime.features, ...this.agentNotifications.registration(runtime), ...this.runtimePairing.registration() };
     if (!this.transmit(runtime.peer, reply)) this.terminate(runtime.peer, 'transport_unavailable');
   }
 
@@ -127,6 +137,8 @@ export class Relay {
     try {
       if (body.type === 'register') return this.register(runtime, body);
       if (!runtime.registered) return this.terminate(peer, 'registration_required');
+      if (body.type === 'authority.frame') return this.authority.receive(runtime, body);
+      if (this.runtimePairing.receive(runtime, body)) return;
       if (body.type === 'agents.notification') return this.agentNotifications.receive(runtime, body);
       if (body.type === 'agents.changed') {
         if (!runtime.features.includes(AGENTS_FEATURE) || !Number.isSafeInteger(body.revision) || body.revision < 0) return;
@@ -139,6 +151,11 @@ export class Relay {
     }
   }
 
+  updateClientRuntimeIds(peer, runtimeIds) {
+    const client = this.clients.get(peer);
+    if (client) client.allowedRuntimeIds = new Set(runtimeIds);
+  }
+
   clientMessage(peer, message) {
     this.prune();
     const client = this.clients.get(peer);
@@ -147,6 +164,10 @@ export class Relay {
       admitRelayCommand(client, message, this.now());
       const runtime = this.runtimes.get(message.runtimeId);
       if (!runtime?.registered) throw relayError('runtime_offline');
+      if (isRemoteAuthorityCommand(message.body?.type)) {
+        return this.authority.dispatch(client, runtime, message.id, message.body);
+      }
+      if (runtime.features.includes(REMOTE_AUTHORITY_FEATURE)) throw relayError('authority_required');
       const command = normalizeClientCommand(message.body, runtime.allowedModes);
       this.dispatch(client, runtime, message.id, command);
     } catch (error) {
@@ -232,23 +253,30 @@ export class Relay {
       for (const runtime of this.runtimePeers.values()) runtime.agentSubscribers.delete(client);
       this.requests.disconnectClient(client);
       this.correlations.disconnectClient(client);
+      this.authority.disconnectClient(client);
     }
     const runtime = this.runtimePeers.get(peer);
     if (!runtime) return;
     this.runtimePeers.delete(peer);
+    this.runtimePairing.disconnect(runtime);
     if (this.runtimes.get(runtime.runtimeId) === runtime) this.runtimes.delete(runtime.runtimeId);
     this.notifyAgentSubscribers(runtime, { type: 'agents.subscription.invalidated', reason: 'runtime_disconnected' });
     runtime.agentSubscribers.clear();
     this.correlations.disconnectRuntime(runtime);
     this.requests.disconnectRuntime(runtime);
+    this.authority.disconnectRuntime(runtime);
   }
+
+  revokeDevice(deviceId) { this.authority.revokeDevice(deviceId); }
 
   prune() {
     for (const runtime of this.runtimePeers.values()) {
       if (!runtime.registered && runtime.registerBy <= this.now()) this.terminate(runtime.peer, 'registration_timeout');
     }
+    this.runtimePairing.prune();
     this.correlations.prune();
     this.requests.prune();
     this.ownership?.prune();
+    this.authority.prune();
   }
 }

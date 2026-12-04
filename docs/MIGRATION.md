@@ -3,6 +3,39 @@
 Installing the package does not change existing services or applications. Use a
 separately approved cutover after real-device verification.
 
+## Runtime identity schema upgrade
+
+Version 0.4.0 introduces additive schema v7. Opening schemas v1–v6 upgrades
+transactionally while preserving phone sessions/scopes, phone authority routing,
+pairing, request ownership and notification state. Runtime identities have a
+dedicated table. Existing bearer grants continue working until each Runtime is
+explicitly enrolled with a key; updating Socket alone does not migrate computers.
+
+Deploy the compatible Socket first, then a Runtime supporting
+`abot-runtime-enrollment` version 1. Back up private config/state and matching
+code before deployment. For an existing computer, issue `invite-runtime` for
+the same Runtime ID, deliberately restart Socket to load the invitation, and
+import it on that computer within five minutes. Preserve its local data and
+phone-authority keys. The Runtime saves its transport key before enrollment;
+uncertain responses retry that same key, never generate a replacement. The
+server commits the key only after a valid websocket challenge signature.
+
+After enrollment, bearer authentication for that ID is permanently disabled,
+including any still-open legacy connection. Reissuing an invitation preserves
+the generation and cannot rotate an existing key. Removing/readding an ID with a
+different generation fails closed rather than resurrecting its old key.
+
+Older binaries reject schema v7. After any identity enrollment, restoring a
+pre-upgrade database/configuration would revive legacy credentials and is **not
+a supported rollback**. Retain schema7-aware code and identity state, diagnose
+and fix forward; do not delete identity records or downgrade the schema. A lost
+computer key needs deliberate operator recovery (for example a fresh Runtime ID
+and new phone pairing), not an automatic bearer fallback. Before any rollback
+without enrollments, inspect changes since the backup, including phone revocations
+and notifications; do not blindly restore earlier state.
+
+## Migrating from the legacy email service
+
 The chat envelopes, runtime bridge and runtime credential grants remain compatible.
 Authentication changes: the new client uses local-operator pairing instead of
 email. Old in-memory sessions cannot be imported. Existing devices must pair to
@@ -29,7 +62,7 @@ requests must be reconciled against runtime state before retry.
 
 ## Agent notification schema upgrade
 
-Version 0.3.0 uses schema v5. Schemas v1 through v4 upgrade transactionally when
+The published 0.3.0 release introduced schema v5. Schemas v1 through v4 upgrade transactionally when
 the new code opens the private database. The migration preserves owner identity,
 paired-device tokens, pending pairing, request ownership, notification IDs,
 read state, push registrations, preview keys, encrypted queued previews and
@@ -110,3 +143,27 @@ For gateway delivery, upgrade the publisher gateway before clients enable previe
 Keep previews off until compatible client support is installed. Old clients and
 opted-out devices retain the original generic push behavior. This source change
 alone does not deploy or enable preview delivery on an existing installation.
+
+
+## Scoped phone pairing schema upgrade
+
+Schema v6 added separate Runtime invitations,
+explicit scoped-device markers and per-device Runtime grants, including grant
+creation times. Schemas v1 through v5 upgrade in one transaction. Existing device
+tokens, owner identity, operator pairing, request ownership, notification IDs,
+registrations, previews and queues remain unchanged. Existing/operator devices
+retain owner scope; only newly Runtime-paired devices start with restricted scope.
+No dependency, operator configuration or deployment change is needed by the code.
+
+Use matching Runtime and phone versions for the single combined QR. Older peers
+lack the explicit `socket_pairing_v1` capability and must not trigger a silent
+fallback to weaker pairing. Operator pairing remains available separately.
+Adding a Runtime uses the current phone bearer to extend the same session; it does
+not replace the credential or clear local drafts. If the first redemption response
+is lost, the client must show the uncertain outcome and request a new QR.
+
+Before a separately authorized deployment, stop the service and back up its private
+state plus matching code. Older binaries reject schema v6. Rollback requires the
+matching pre-upgrade database and code while stopped, with later revocations and
+deliveries reconciled; do not delete or downgrade live state. This source change
+alone does not start, migrate or restart an existing deployed service.

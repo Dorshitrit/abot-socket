@@ -1,3 +1,4 @@
+import { hasDeviceRuntimeAccess } from '../auth/auth-device-scope.mjs';
 import { createHash } from 'node:crypto';
 import { agentNotificationKind } from '../protocol/agent-notification-protocol.mjs';
 
@@ -49,6 +50,7 @@ export class AgentNotificationIngest {
         WHERE d.subject = ? AND d.expires_at > ? AND d.created_at <= ? AND c.agents_enabled_at <= ?`)
         .all(this.database.ownerId, this.now(), event.createdAt, event.createdAt);
       for (const device of devices) {
+        if (!hasDeviceRuntimeAccess(this.database, device.id, runtimeId, this.now(), event.createdAt)) continue;
         const registration = this.store.registration(device.id);
         const queue = this.delivery.configured && registration?.provider === this.delivery.mode;
         const item = this.store.recordInTransaction({ deviceId: device.id, runtimeId,

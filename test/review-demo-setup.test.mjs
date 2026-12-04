@@ -40,11 +40,11 @@ test('fresh review setup separates credentials, marks state, and saves working r
   assert.match(access, /Portal: https:\/\/demo-review\.example\.test\/review\n/);
   assert.equal(portal.username, 'reviewer');
   assert.equal(portal.passwordSha256, sha256(password));
-  assert.notEqual(password, connection.runtimeToken);
+  assert.notEqual(password, connection.invitationCode);
   assert.equal(JSON.stringify(portal).includes(password), false);
   assert.equal(JSON.stringify(config).includes(password), false);
   assert.deepEqual(config.runtimeGrants[0].allowedModes, ['ask']);
-  assert.equal(config.runtimeGrants[0].tokenSha256, sha256(connection.runtimeToken));
+  assert.equal(config.runtimeGrants[0].enrollment.codeSha256, sha256(connection.invitationCode));
   for (const path of [f.configPath, f.reviewConfigurationPath, f.reviewAccessPath, f.runtimeConnectionPath]) {
     assert.equal(fs.statSync(path).mode & 0o7777, 0o600);
   }
@@ -165,7 +165,7 @@ test('setup CLI prints paths only and rejects configuration reuse and colliding 
   assert.equal(runCli(['review-setup', ...args], { out: line => output.push(line), error: line => output.push(line) }), 0);
   const password = fs.readFileSync(join(f.output, 'review-access.txt'), 'utf8').match(/^Password: (.+)$/m)[1];
   assert.equal(output.join('\n').includes(password), false);
-  assert.equal(output.join('\n').includes(readJson(join(f.output, 'runtime-connection.json')).runtimeToken), false);
+  assert.equal(output.join('\n').includes(readJson(join(f.output, 'runtime-connection.json')).invitationCode), false);
   assert.throws(() => resolveCliInvocation(['review-setup', ...args, '--config', join(f.output, 'config.json')], {}));
   for (const suffix of [['--review-port', '8788'], ['--review-port', '80'], ['--review-port', '8789bad']]) {
     assert.throws(() => createReviewDemoInstallation(parseReviewDemoArguments([...args, ...suffix])));

@@ -15,8 +15,9 @@ the package is distributed as `@abot-ai/socket` on npm.
 - A local HTTPS reverse proxy satisfying the boundary below.
 - An ABot Runtime with its existing agent-bridge adapter, and ABot App with pairing.
 
-There is no public signup. Every paired device acts as this installation's single
-owner and can see all runtimes granted to that installation.
+There is no public signup. Devices paired by the operator can see all runtimes
+granted to the installation. A phone paired through a Runtime can access that
+computer and any others the operator later pairs with that phone.
 
 ## 1. Prepare a private installation
 
@@ -93,7 +94,8 @@ abot-socket add-runtime --config /path/to/socket/config.json \
   --runtime-id third-computer --output /path/to/private/third-computer
 ```
 
-The command appends one new grant with `ask` permission. It preserves every existing
+The command appends one new grant with `ask` permission and a five-minute one-use
+computer invitation. It preserves every existing
 Runtime grant and permission, keeps relative paths and other configuration values,
 and does not open or modify the phone-pairing database. It writes the new secret only
 into `runtime-connection.json` in the new directory (`0700`, file `0600`), never to
@@ -103,8 +105,23 @@ There is a maximum of 16 Runtime grants per installation.
 Restart the configured Socket service deliberately to load the new grant; this
 command does not start or restart services. Transfer the private connection file
 securely to the new computer and import it through the Runtime's Socket connection
-setup. Already paired phones can see the authorized computer without pairing again.
-The file is a credential for the computer, not a phone pairing code.
+setup within five minutes of issuance. The updated Runtime creates and saves its
+own key; the server stores only its public identity. This does not pair a phone
+or grant execution authority. Existing phone scopes and pinned identities stay intact.
+
+For an expired invitation or to migrate an existing bearer-based computer, use:
+
+```bash
+abot-socket invite-runtime --config /path/to/socket/config.json \
+  --runtime-id existing-computer --output /path/to/private/fresh-invitation
+```
+
+Restart Socket deliberately to load this fresh invitation, then import it on
+the same computer. Existing modes, generation and legacy bearer are preserved
+until successful key enrollment. After that, the old bearer can never be used
+for this ID. Reissue does not rotate an enrolled key. Keep the Runtime's local
+key storage and the server database; see the [schema7 migration and recovery
+rules](MIGRATION.md#runtime-identity-schema-upgrade).
 
 The config update uses an exclusive `.add-runtime.lock` beside the config and an
 atomic replacement after the private handoff has been written. Do not edit the
@@ -166,9 +183,10 @@ advertising `request_approvals_v1` and restore live delivery for that request.
 This does not reconstruct missed events or resend interrupted work; reconcile
 against current runtime state before retrying.
 
-Version 0.3.0 uses state schema v5. See the
-[upgrade and rollback procedure](MIGRATION.md#agent-notification-schema-upgrade)
-before upgrading; older binaries require the matching pre-upgrade state backup.
+Version 0.4.0 upgrades the 0.3.0 database from schema v5 to v7. See the
+[upgrade and rollback restrictions](MIGRATION.md#runtime-identity-schema-upgrade)
+before upgrading. Restoring old state after computer enrollment can revive bearer
+credentials and is not a supported rollback.
 
 The package does not provision a public TLS endpoint or install a service.
 Real-device, proxy and runtime verification remains separate from automated tests.

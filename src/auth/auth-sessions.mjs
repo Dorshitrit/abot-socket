@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuthError } from './auth-limits.mjs';
+import { deviceRuntimeScope, canManageDevice, assertCanManageDevice } from './auth-device-scope.mjs';
 
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 10;
@@ -16,6 +17,16 @@ export function issueDeviceSession(database, time, deviceName) {
   database.prepare(`INSERT INTO devices(id, subject, device_name, created_at, expires_at, token_hash)
     VALUES (?, ?, ?, ?, ?, ?)`).run(session.id, session.subject, deviceName, time, expiresAt, tokenHash(database, token));
   return { token, expiresAt, session };
+}
+
+/** Read-only within a caller's transaction; never returns a different or regenerated token. */
+export function readDeviceSession(database, token, time) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const row = database.prepare(`SELECT id, subject, device_name, expires_at FROM devices
+    WHERE token_hash = ? AND expires_at > ?`).get(tokenHash(database, token), time);
+  if (!row) return null;
+  return { token, expiresAt: row.expires_at,
+    session: { id: row.id, subject: row.subject, deviceName: row.device_name } };
 }
 
 function assertDeviceId(id) {
@@ -40,7 +51,8 @@ export class AuthSessionStore {
     const record = this.#database.prepare('SELECT id, subject, expires_at FROM devices WHERE token_hash = ? AND expires_at > ?')
       .get(tokenHash(this.#database, token), this.now());
     if (!record) return null;
-    const principal = Object.freeze({ sessionId: record.id, subject: record.subject, expiresAt: record.expires_at });
+    const principal = Object.freeze({ sessionId: record.id, subject: record.subject, expiresAt: record.expires_at,
+      allowedRuntimeIds: deviceRuntimeScope(this.#database, record.id) });
     this.#principals.add(principal);
     return principal;
   }
@@ -49,7 +61,7 @@ export class AuthSessionStore {
     this.prune();
     return this.#database.transaction(() => {
       this.#assertPrincipal(principal);
-      return this.#records().map((record) => ({ ...record, current: record.id === principal.sessionId }));
+      return this.#records().filter(record => canManageDevice(this.#database, principal, record.id)).map((record) => ({ ...record, current: record.id === principal.sessionId }));
     });
   }
 
@@ -63,6 +75,7 @@ export class AuthSessionStore {
     assertDeviceId(id);
     const changed = this.#database.transaction(() => {
       this.#assertPrincipal(principal);
+      assertCanManageDevice(this.#database, principal, id);
       return this.#database.prepare('DELETE FROM devices WHERE id = ?').run(id).changes > 0;
     });
     if (changed) this.#notifyRemoval(id);

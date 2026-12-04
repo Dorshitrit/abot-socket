@@ -18,18 +18,18 @@ function workspace(t) {
   return { root, output: join(root, 'installation') };
 }
 
-test('setup produces independent high-entropy runtime keys bound to one identity with Ask only', () => {
+test('setup produces independent short-lived Runtime invitations bound to one identity with Ask only', () => {
   const first = prepareInstallation(OPTIONS);
   const second = prepareInstallation(OPTIONS);
-  assert.match(first.runtimeConnection.runtimeToken, /^[A-Za-z0-9_-]{43}$/);
-  assert.notEqual(first.runtimeConnection.runtimeToken, second.runtimeConnection.runtimeToken);
+  assert.match(first.runtimeConnection.invitationCode, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(first.runtimeConnection.invitationCode, second.runtimeConnection.invitationCode);
   assert.equal(first.config.stateDirectory, './state');
   assert.equal(first.runtimeConnection.agentBridgeUrl, 'wss://socket.example.test:9443/agent-bridge');
-  assert.equal(first.config.runtimeGrants[0].tokenSha256, digestToken(first.runtimeConnection.runtimeToken));
-  assert.equal(JSON.stringify(first.config).includes(first.runtimeConnection.runtimeToken), false);
+  assert.equal(first.config.runtimeGrants[0].enrollment.codeSha256, digestToken(first.runtimeConnection.invitationCode));
+  assert.equal(JSON.stringify(first.config).includes(first.runtimeConnection.invitationCode), false);
   assert.deepEqual(first.config.runtimeGrants[0].allowedModes, ['ask']);
-  assert.equal(resolveRuntimeCredential(`Bearer ${first.runtimeConnection.runtimeToken}`,
-    first.config.runtimeGrants).runtimeId, OPTIONS.runtimeId);
+  assert.equal(resolveRuntimeCredential(`Bearer ${first.runtimeConnection.invitationCode}`,
+    first.config.runtimeGrants), null);
 });
 
 test('setup files are private, loadable, and never overwrite an existing installation', (t) => {
@@ -73,7 +73,7 @@ test('CLI prints temporary pairing only; setup, reissue, device list and revoke 
   globalThis.fetch = () => { throw new Error('Network forbidden in config check'); };
   t.after(() => { globalThis.fetch = originalFetch; });
   assert.equal(runCli(['setup', '--output', output, '--origin', OPTIONS.origin, '--runtime-id', OPTIONS.runtimeId], io), 0);
-  const secret = JSON.parse(readFileSync(join(output, 'runtime-connection.json'), 'utf8')).runtimeToken;
+  const secret = JSON.parse(readFileSync(join(output, 'runtime-connection.json'), 'utf8')).invitationCode;
   assert.equal(runCli(['check-config'], { ...io, env: {
     ABOT_SOCKET_CONFIG: join(output, 'config.json'),
   } }), 0);

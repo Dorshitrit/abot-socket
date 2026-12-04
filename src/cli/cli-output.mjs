@@ -29,6 +29,7 @@ export function printPairing(pairing, out = console.log, options = {}) {
 export function printInstallation(result, out = console.log, options = {}) {
   out(`Created private installation files in ${JSON.stringify(result.directory)}`);
   out('Keep runtime-connection.json private and transfer it only to its runtime computer.');
+  out('The computer invitation is single-use and expires after five minutes. Use invite-runtime to reissue it after server setup if needed.');
   out(`Configuration: ${JSON.stringify(result.configPath)}`);
   out('For a custom location, pass --config <that-file> to future commands.');
   printPairing(result.pairing, out, options);

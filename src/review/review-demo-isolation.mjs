@@ -12,7 +12,8 @@ const digest = (value) => createHash('sha256').update(value).digest('hex');
 
 /** Bind only the demo identity; operators may configure its modes and push later. */
 export function reviewDemoIdentitySha256(config) {
-  const runtimeGrants = config.runtimeGrants.map(({ runtimeId, tokenSha256 }) => ({ runtimeId, tokenSha256 }))
+  const runtimeGrants = config.runtimeGrants.map(({ runtimeId, tokenSha256, identityGeneration }) => ({ runtimeId,
+    ...(tokenSha256 ? { tokenSha256 } : {}), ...(identityGeneration ? { identityGeneration } : {}) }))
     .sort((left, right) => left.runtimeId.localeCompare(right.runtimeId));
   return digest(JSON.stringify({ publicOrigin: config.publicOrigin,
     stateDirectory: config.stateDirectory, runtimeGrants }));

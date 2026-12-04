@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0 - 2026-12-04
+
+### Added
+
+- Pair a phone with a compatible Runtime and Socket by scanning one QR code.
+  The new device can access the selected Runtime. Socket relays signed commands
+  and responses, and the Runtime verifies the phone before authorizing execution.
+- Enroll a computer with a single-use, five-minute invitation. After enrollment,
+  the Runtime authenticates subsequent Socket connections with its signing key.
+
+### Security
+
+- Update `ws` from 8.21.0 to 8.23.1 to fix a WebSocket memory exhaustion
+  vulnerability. [GHSA-37g9-w4hg-h9qr](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr)
+
+### Upgrade notes
+
+- Stop Socket and back up its private configuration, state and matching code.
+  Version 0.4.0 upgrades the 0.3.0 SQLite database from schema v5 to v7 on
+  startup. Existing phones retain their credentials and access. Start the new
+  binary with the same configuration.
+- Existing Runtime bearer credentials work until that Runtime enrolls with a
+  key. Enrollment permanently disables its bearer credentials. Older binaries
+  cannot open schema v7, and restoring an earlier backup after enrollment
+  would reactivate retired credentials. Keep the enrolled state and fix forward.
+  [Migration guide](docs/MIGRATION.md#runtime-identity-schema-upgrade)
+
 ## 0.3.0 - 2026-11-25
 
 ### Added

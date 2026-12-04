@@ -41,7 +41,7 @@ to an existing Socket:
 | Output | Purpose |
 | --- | --- |
 | `config.json` | Configuration for the dedicated review Socket. |
-| `runtime-connection.json` | Private bridge URL, runtime identity and runtime secret. |
+| `runtime-connection.json` | Private bridge URL, Runtime ID and five-minute one-use computer invitation. |
 | `state/` | Dedicated Socket database, ownership and review-installation metadata. |
 | `review-portal.json` | Private portal configuration bound to this review installation. |
 | `review-access.txt` | Portal URL, reviewer username and generated stable password. |
@@ -60,10 +60,12 @@ is not a migration or a generic pairing endpoint for an existing personal server
 ## 2. Configure the review runtime and optional push
 
 Privately transfer `runtime-connection.json` only to the dedicated runtime host.
-Use that runtime's existing bridge configuration to connect it; never enter the
-runtime secret into the app or disclose it to reviewers. Configure a working
-model and benign sample resources on that runtime. No runtime source changes
-are required by this setup.
+Import it using a Runtime supporting the one-use computer enrollment protocol;
+never enter the invitation into the app or disclose it to reviewers. Reissue an
+expired invitation with `invite-runtime`, preserving its identity generation;
+the review portal's identity binding stays valid. Configure a working model and
+benign sample resources on that runtime. This does not alter an existing review
+installation or its phone-pairing flow.
 
 Provide enough access to exercise the app's normal features while isolating the
 review workspace from personal files, accounts, credentials and production

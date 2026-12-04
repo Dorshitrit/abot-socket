@@ -50,12 +50,12 @@ test('actual add-runtime CLI adds Ask-only third computer, keeps grants/raw path
   const connectionPath = join(f.output, 'runtime-connection.json');
   const connection = JSON.parse(filesystem.readFileSync(connectionPath, 'utf8'));
   assert.deepEqual(config.runtimeGrants.slice(0, 2), f.config.runtimeGrants);
-  assert.deepEqual(config.runtimeGrants[2], { runtimeId: 'third-computer', tokenSha256: digestToken(connection.runtimeToken), allowedModes: ['ask'] });
+  assert.deepEqual(config.runtimeGrants[2], { runtimeId: 'third-computer', identityGeneration: config.runtimeGrants[2].identityGeneration, enrollment: { id: connection.invitationId, codeSha256: digestToken(connection.invitationCode), expiresAt: connection.expiresAt }, allowedModes: ['ask'] });
   assert.deepEqual({ ...config, runtimeGrants: f.config.runtimeGrants }, f.config);
   assert.equal(config.stateDirectory, './state'); assert.equal(config.notifications.delivery.serviceAccountFile, './private/firebase.json');
   assert.equal(connection.agentBridgeUrl, 'wss://socket.example.test:9443/agent-bridge');
-  assert.match(connection.runtimeToken, /^[A-Za-z0-9_-]{43}$/);
-  assert.equal((run.stdout + run.stderr + rawConfig(f)).includes(connection.runtimeToken), false);
+  assert.match(connection.invitationCode, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal((run.stdout + run.stderr + rawConfig(f)).includes(connection.invitationCode), false);
   assert.equal(filesystem.statSync(f.output).mode & 0o777, 0o700);
   for (const path of [connectionPath, f.configPath]) assert.equal(filesystem.statSync(path).mode & 0o777, 0o600);
   assert.deepEqual(filesystem.readFileSync(f.databasePath), database);
@@ -142,7 +142,7 @@ test('post-commit directory fsync failure keeps valid credentials and reports co
   };
   assert.throws(() => addRuntime(options(f), f.env, io), { code: 'enrollment_committed_unconfirmed' });
   const config = JSON.parse(rawConfig(f)); const connection = JSON.parse(filesystem.readFileSync(join(f.output, 'runtime-connection.json'), 'utf8'));
-  assert.equal(config.runtimeGrants.at(-1).tokenSha256, digestToken(connection.runtimeToken));
+  assert.equal(config.runtimeGrants.at(-1).enrollment.codeSha256, digestToken(connection.invitationCode));
   assert.deepEqual(config.runtimeGrants.slice(0, 2), f.config.runtimeGrants);
   assert.equal(filesystem.existsSync(`${f.configPath}.add-runtime.lock`), false);
 });

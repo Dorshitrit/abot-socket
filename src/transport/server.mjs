@@ -2,6 +2,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { WebSocketServer, WebSocket } from 'ws';
 import { AuthService } from '../auth/auth.mjs';
+import { allowedRuntimeGrants } from '../auth/auth-device-scope.mjs';
 import { Relay } from '../relay/relay.mjs';
 import { RequestOwnershipStore } from '../relay/request-ownership-store.mjs';
 import { handleHttpApi } from './http-api.mjs';
@@ -11,6 +12,9 @@ import { clientCapabilities } from '../cli/client-capabilities.mjs';
 import { AuthDatabase } from '../auth/auth-database.mjs';
 import { NotificationService } from '../notifications/notification-service.mjs';
 import { createNotificationDelivery } from '../notifications/notification-delivery.mjs';
+import { RuntimeIdentityStore } from '../auth/runtime-identity-store.mjs';
+import { readRuntimeAuthorization } from '../protocol/runtime-identity-protocol.mjs';
+import { beginRuntimeAuthentication } from './runtime-identity-auth.mjs';
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const MAX_BUFFER = 32 * 1024 * 1024;
@@ -22,11 +26,12 @@ export function createSocketServer({ stateDirectory, runtimeGrants: grants,
   if (origin.protocol !== 'https:' || origin.origin !== publicOrigin) throw new Error('HTTPS origin required');
   const runtimeGrants = validateRuntimeGrants(grants);
   const database = new AuthDatabase(stateDirectory);
+  const identities = new RuntimeIdentityStore({ database, grants: runtimeGrants, now });
   let auth;
   let ownership;
   let notifications;
   try {
-    auth = new AuthService({ database, now });
+    auth = new AuthService({ database, now, runtimeIds: runtimeGrants.map(grant => grant.runtimeId) });
     ownership = new RequestOwnershipStore({ database, now });
     notifications = new NotificationService({ database, now,
       delivery: notificationDelivery ?? createNotificationDelivery(notificationConfig?.delivery ?? { type: 'disabled' }) });
@@ -47,6 +52,9 @@ export function createSocketServer({ stateDirectory, runtimeGrants: grants,
     if (context?.role === 'client' && !auth.authenticate(context.token)) {
       close(peer); return false;
     }
+    if (context?.role === 'runtime' && !identities.isAuthorized(context.runtimeId, context.keyId)) {
+      close(peer); return false;
+    }
     let encoded;
     try { encoded = JSON.stringify(payload); } catch { return false; }
     if (Buffer.byteLength(encoded) > MAX_FRAME || peer.bufferedAmount + Buffer.byteLength(encoded) > MAX_BUFFER) {
@@ -55,7 +63,7 @@ export function createSocketServer({ stateDirectory, runtimeGrants: grants,
     peer.send(encoded, (error) => { if (error) peer.terminate(); });
     return true;
   };
-  const relay = new Relay({ now, send, close, ownership,
+  const relay = new Relay({ now, send, close, ownership, auth, publicOrigin,
     isClientAuthorized: client => {
       const context = peers.get(client.peer);
       if (stopped || context?.role !== 'client' || client.peer.readyState !== WebSocket.OPEN) return false;
@@ -87,15 +95,24 @@ export function createSocketServer({ stateDirectory, runtimeGrants: grants,
   server.maxHeadersCount = 32;
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME,
     perMessageDeflate: false, clientTracking: true });
+  wss.on('headers', headers => headers.push('ABot-Runtime-Auth: key-v1'));
   const reject = (socket, status = 401) => socket.end(
-    `HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    `HTTP/1.1 ${status} Rejected\r\nABot-Runtime-Auth: key-v1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+
+  const fenceLegacyRuntime = runtimeId => {
+    for (const [peer, context] of peers) {
+      if (context.role !== 'runtime' || context.runtimeId !== runtimeId || context.keyId !== undefined) continue;
+      relay.disconnect(peer);
+      close(peer);
+    }
+  };
 
   const acceptClient = (peer, context, token) => {
     const principal = auth.authenticate(token);
     if (!principal) { close(peer); return; }
     context.role = 'client'; context.token = token; context.sessionId = principal.sessionId;
     const admitted = relay.attachClient(peer, { ...principal,
-      allowedRuntimeIds: runtimeGrants.map((grant) => grant.runtimeId) });
+      allowedRuntimeIds: allowedRuntimeGrants(principal, runtimeGrants).map(grant => grant.runtimeId) });
     if (admitted === false) { close(peer, 1013, 'Capacity exceeded'); return; }
     send(peer, { type: 'authenticated', sessionId: principal.sessionId, expiresAt: principal.expiresAt,
       capabilities: clientCapabilities({ ownership }) });
@@ -112,25 +129,44 @@ export function createSocketServer({ stateDirectory, runtimeGrants: grants,
     const isRuntime = req.url === '/agent-bridge';
     if (!isRuntime && req.url !== '/v2/realtime') return reject(socket, 404);
     const grant = isRuntime ? resolveRuntimeCredential(req.headers.authorization, runtimeGrants) : null;
-    if (isRuntime && !grant) return reject(socket);
+    const credential = isRuntime ? readRuntimeAuthorization(req.headers.authorization) : null;
+    if (isRuntime && !grant && !credential) return reject(socket);
+    if (grant && !identities.allowsLegacy(grant.runtimeId)) return reject(socket);
+    if (credential && !identities.publicKey(credential)) return reject(socket);
     const clientToken = isRuntime ? '' : bearerToken(req);
     if (!isRuntime && !auth.authenticate(clientToken)) return reject(socket);
     wss.handleUpgrade(req, socket, head, (peer) => {
-      const context = { role: isRuntime ? 'runtime' : 'client', alive: true };
+      const context = { role: credential ? 'runtime-auth' : isRuntime ? 'runtime' : 'client', alive: true,
+        ...(grant ? { runtimeId: grant.runtimeId } : {}) };
       peers.set(peer, context);
       peer.on('error', () => peer.terminate());
       peer.on('close', () => { relay.disconnect(peer); peers.delete(peer); });
       peer.on('pong', () => { context.alive = true; });
       if (grant && relay.attachRuntime(peer, grant) === false) close(peer, 1008, 'Runtime unavailable');
       if (!isRuntime) acceptClient(peer, context, clientToken);
+      if (credential) context.authenticate = beginRuntimeAuthentication({ peer, credential, identities, publicOrigin, now, send, close,
+        accepted: (identityGrant, keyId, enrolled) => {
+          if (enrolled) fenceLegacyRuntime(identityGrant.runtimeId);
+          context.role = 'runtime'; context.runtimeId = identityGrant.runtimeId; context.keyId = keyId;
+          delete context.authenticate;
+          if (relay.attachRuntime(peer, identityGrant) === false) { close(peer, 1008, 'Runtime unavailable'); return; }
+          send(peer, { type: 'runtime.auth.ok', v: 1, runtimeId: identityGrant.runtimeId, keyId });
+        } });
       peer.on('message', (data, binary) => {
         if (binary) { close(peer, 1008, 'Text messages required'); return; }
+        if (context.role === 'runtime-auth' && data.length > 4096) { close(peer); return; }
         let message;
         try { message = JSON.parse(data.toString('utf8')); } catch { close(peer); return; }
         if (!message || Array.isArray(message) || typeof message !== 'object') { close(peer); return; }
         try {
-          if (context.role === 'runtime') { relay.runtimeMessage(peer, message); return; }
-          if (!auth.authenticate(context.token)) { close(peer); return; }
+          if (context.role === 'runtime-auth') { context.authenticate?.(message); return; }
+          if (context.role === 'runtime') {
+            if (!identities.isAuthorized(context.runtimeId, context.keyId)) { close(peer); return; }
+            relay.runtimeMessage(peer, message); return;
+          }
+          const principal = auth.authenticate(context.token);
+          if (!principal) { close(peer); return; }
+          relay.updateClientRuntimeIds(peer, allowedRuntimeGrants(principal, runtimeGrants).map(grant => grant.runtimeId));
           relay.clientMessage(peer, message);
         } catch { close(peer, 1008, 'Invalid message'); }
       });
@@ -138,6 +174,7 @@ export function createSocketServer({ stateDirectory, runtimeGrants: grants,
   });
 
   const unsubscribe = auth.subscribeRevocations((sessionId) => {
+    relay.revokeDevice(sessionId);
     notifications.revoke(sessionId);
     for (const [peer, context] of peers) if (context.sessionId === sessionId) close(peer);
   });
@@ -145,6 +182,9 @@ export function createSocketServer({ stateDirectory, runtimeGrants: grants,
     auth.prune(); relay.prune(); upgrades.prune(); requests.prune();
     for (const [peer, context] of peers) {
       if (context.role === 'client' && !auth.authenticate(context.token)) close(peer);
+      if (context.role === 'runtime' && !identities.isAuthorized(context.runtimeId, context.keyId)) {
+        relay.disconnect(peer); close(peer);
+      }
     }
   }, 1_000);
   sweep.unref();

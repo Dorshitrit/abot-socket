@@ -170,11 +170,136 @@ retry: reload authoritative history first. Missing sessions report
 
 ## Runtime bridge
 
-Connect to `/agent-bridge` with the separate runtime Bearer token, then send the
+Connect to `/agent-bridge` using the key handshake below, then send the
 existing `{type:'register', agentId, features?, modelCatalog?}` message. The
 registered ID must match the credential's grant. A second connection cannot
 replace an already connected runtime with the same ID. Client device credentials
 cannot authenticate this role.
+
+### One-use Runtime enrollment and computer authentication
+
+New `setup` and `add-runtime` handoffs contain exactly
+`{type:'abot-runtime-enrollment',version:1,runtimeId,agentBridgeUrl,invitationId,invitationCode,expiresAt}`.
+The code is 32 random bytes encoded as base64url; its SHA-256 hash, five-minute
+expiry and UUID invitation ID live in the private configuration. The grant also
+has a stable UUID `identityGeneration`. `invite-runtime` reissues only the
+invitation, preserving this generation and the existing modes/legacy token.
+
+The Runtime durably saves a separate Ed25519 transport key before contacting the
+server. `publicKey` is canonical base64url SPKI DER (44 bytes); `keyId` is its
+lower-case SHA-256 hex digest. The HTTP upgrade uses one of:
+
+- `Authorization: RuntimeEnrollment <base64url-UTF8-JSON>` with exact fields
+  `{v:1,runtimeId,invitationId,invitationCode,publicKey,keyId}`.
+- `Authorization: RuntimeKey <base64url-UTF8-JSON>` with exact fields
+  `{v:1,runtimeId,keyId}` after enrollment.
+
+The server identifies support with `ABot-Runtime-Auth: key-v1` on upgrade
+responses, including rejections. Neither format can fall back to bearer. Header
+payloads are bounded to 4096 characters. Before any relay attachment the server
+sends `{type:'runtime.auth.challenge',v:1,runtimeId,keyId,mode,invitationId,serverOrigin,challenge,expiresAt}`.
+`mode` is `enroll` or `key`; `invitationId` is null for key authentication.
+The random 32-byte base64url challenge is bound to this websocket, expires after
+10 seconds and is single-use. The server clock determines expiry.
+
+The Runtime signs these exact UTF-8 bytes using Ed25519:
+
+```js
+JSON.stringify(['abot.runtime.auth.v1', serverOrigin, '/agent-bridge', runtimeId,
+  keyId, mode, invitationId, challenge, expiresAt])
+```
+
+It replies with exactly `{type:'runtime.auth.proof',v:1,signature}`, where the
+64-byte signature is canonical base64url. The server atomically checks the
+configured invitation and binds the first successful key, then returns
+`{type:'runtime.auth.ok',v:1,runtimeId,keyId}`. Only then may registration occur.
+Rejected handshakes close with code 1008 and disclose no credential details.
+Pending connections use the existing global/source connection limits; their
+messages are limited to 4096 bytes and they expire within 10 seconds.
+
+A signed retry from the bound key recovers a lost result even after invitation
+expiry. A different key cannot consume/reissue its way into an existing identity.
+Generation changes or config removal disable an existing key; a new invitation
+does not rotate or reset it. The identity row remains a permanent bearer fence
+for that Runtime ID. Migration detaches any open legacy peer before admitting
+the key-authenticated peer. Ordinary duplicate key connections cannot replace a
+live connection. Legacy bearer grants remain supported only for IDs never enrolled.
+
+This transport identity is independent of phone authority: phone QR fields,
+signing keys, runtime IDs and authorization envelopes are unchanged.
+
+### Phone authority transport
+
+This transport supports the coordinated Runtime 2.6.0 and phone-app change. It
+does not enable phone authority on an older runtime or upgrade any deployment.
+`authenticated.capabilities.remoteAuthority` advertises Socket transport support;
+the corresponding `/v2/runtimes` capability is true only for an online runtime
+advertising `remote_authority_v1`. Capability discovery is not authenticated
+execution authority and must never enable an unsigned fallback in the app.
+
+The existing client wrapper stays `{id, runtimeId, body}` (`type:'relay.command'`
+is also accepted). `body` is one of:
+
+- `{type:'authority.hello', channelId, computerId, phoneKeyId}`
+- `{type:'authority.pair', channelId, payload, signature, proof}`
+- `{type:'authority.command', channelId, payload, signature}`
+- `{type:'authority.close', channelId}`
+
+The pairing invitation and its secret originate locally on the runtime computer.
+The secret never passes through Socket. Socket pairing remains a separate weak
+transport credential: it does not register a trusted phone key or authorize a
+runtime operation. Endpoint pairing verifies phone possession and the invitation
+proof; endpoint command admission verifies signatures, target, challenge,
+authority revision and sequence before dispatch.
+
+`payload` is the exact UTF-8 JSON string covered by the endpoint signature.
+Socket validates only bounded transport fields and canonical encoded signature
+and proof shapes. It forwards the body unchanged and never parses/reserializes
+the signed string for forwarding. This is authenticity, not confidentiality:
+signed content and attachments remain readable on the relay. The 16 MiB encoded
+WebSocket-frame limit remains; the payload is not additionally base64-encoded.
+
+Only hello or pair can reserve a channel. A channel belongs to one physical
+client connection and one current runtime connection generation, with at most
+32 active or detached channels per runtime. A command cannot create a channel,
+and another client cannot take over a live or detached binding. A runtime
+`authority.frame` is delivered unchanged as
+`{type:'relay.authority', runtimeId, body:<authority.frame>}`. Socket does not
+emit a run acknowledgement on this path. Only the verified runtime message
+from its actual `onAccepted` callback confirms admission:
+`relay.ack.body:{requestId,sessionId,status:'accepted'}`.
+
+Signed subscription recovery acknowledges
+`{requestId,sessionId,status:'subscribed',terminal:boolean}`. A live subscription
+and a current approval-recovery response can restore a delivery view without
+creating authority to execute or approve. Terminal history does not retain an
+active stream. The app verifies each runtime signature and full channel binding
+before passing an inner `relay.ack`, `relay.response`, `relay.event` or
+`relay.error` to its existing controllers.
+
+An explicit close or client disconnect removes live client routing immediately.
+Idle channels send `authority.close` to the runtime immediately; the runtime
+invalidates that challenge before a fresh hello can reuse the ID. Channels with
+accepted work or an uncertain run/subscription remain notification-only until
+all tracked work terminates or its bounded 12-hour tracking retention expires.
+This preserves offline completion and approval notifications without keeping a
+client connection or execution grant. Device-session revocation removes these
+observational owners and closes their channels. Runtime disconnect clears all
+generation-bound routes and observations. A failed close retains its reservation
+until runtime disconnect rather than retrying an uncertain operation.
+
+Notification observation uses only matching runtime-origin messages: a run must
+first receive its exact signed acceptance; recovery must receive the matching
+current runtime response. The first observed request owner retains its inbox
+when another channel subscribes. Existing generic notifications and opt-in
+previews keep their delivery path. A notification is never approval evidence;
+the app must fetch and authenticate current runtime details before an action.
+
+Legacy clear commands remain available only to legacy runtimes. Socket returns
+`authority_required` for them when the runtime advertises this feature, while
+the new runtime independently rejects every unsigned application command even
+if a malicious relay lies about capabilities. Socket rate limits, weak device
+revocation, runtime allowlists and connection/frame limits still apply.
 
 ## Recovery and capability limits
 
@@ -456,7 +581,8 @@ conversation history is not sent as new notifications. Neither side reruns work.
 Only active paired devices that have automatically negotiated Agent support and
 whose pairing/opt-in predates the event receive it. There is no dependency on a
 live phone socket, Web UI, currently selected Agent, or an originating chat session.
-The current single-owner pairing model grants devices the configured Runtime list;
+Operator-paired owner devices retain the configured Runtime list. Runtime-paired
+devices receive only events within their explicit scope, created after that grant;
 recipient identity cannot be injected by a Runtime event. Replays cannot add newly
 paired devices to an already recorded event.
 
@@ -483,3 +609,59 @@ existing opt-in encrypted-preview format; attention content stays generic. No ne
 plaintext content is retained in the inbox, receipts or delivery queue. Schema v5
 preserves existing device tokens, pending pairing, notification IDs, delivery
 attempts, registrations and encrypted previews in an atomic migration.
+
+## Runtime-issued scoped phone pairing
+
+A Runtime advertises `socket_pairing_v1` in `register.features` and waits for the
+Socket-authored `registered.serverFeatures` to contain that value. Echoed Runtime
+features alone do not prove support. Only the currently registered authenticated
+Runtime connection can send this control message:
+
+```json
+{"type":"socket.pairing.create","id":"<UUID v4>"}
+```
+
+Socket derives the target from that connection. Caller-supplied Runtime IDs,
+origins, TTLs or other fields are rejected. The correlated success is:
+
+```json
+{"type":"socket.pairing.created","id":"<same UUID>","runtimeId":"<authenticated Runtime>","pairing":{"type":"abot-pairing","version":1,"serverUrl":"https://socket.example","pairingId":"<32 base64url characters>","code":"123456","expiresAt":1795000300000}}
+```
+
+The weak pairing object retains the existing v1 QR format and the configured
+public HTTPS origin. Socket never receives the strong Runtime invitation or its
+secret. The trusted Runtime validates this response, creates its local strong
+invitation, and displays the combined `abot-pairing` v2 QR. Its expiry is the
+minimum of both invitations. Discovery is not authority to pair other computers.
+
+Errors use `{type:"socket.pairing.error",id,code}`. Codes include
+`pairing_unsupported`, `invalid_request`, `rate_limited`, `pairing_capacity`,
+`pairing_unavailable` and `runtime_forbidden`. UUIDs belong to one Runtime
+connection generation. Repeating a successful UUID returns the same still-pending
+invitation without extending its five-minute expiry. Superseded, consumed or
+expired IDs are unavailable. At most five new mint attempts per minute per Runtime
+are admitted, with 512 remembered IDs per connection; reconnect clears those IDs
+but does not reset the per-Runtime minute quota. Replies never move to another
+connection. A new UUID replaces only that Runtime's unconsumed invitation, leaving
+operator invitations and other Runtimes untouched. Consumed receipts expire with
+the invitation; storage is bounded to 32 pending/consumed rows per Runtime.
+
+Redeem still uses `POST /v2/pairing/redeem` with
+`{pairingId,code,deviceName}`. Without Authorization, a successful scoped invite
+creates a normal opaque device token whose transport scope includes only its
+Runtime. With a valid existing device bearer, it atomically adds that Runtime to
+the same session. Token, session ID, name and fixed expiry remain unchanged; the
+response retains `{token,expiresAt,session}`. Supplied invalid credentials fail
+with `unauthorized`; they never create a replacement session. A consumed scoped
+invitation can be repeated before expiry only with the exact consuming device's
+valid bearer and correct code. Anonymous or different-device replay fails.
+A lost fresh redemption response has an unknown outcome: obtain a fresh QR, do not
+automatically redeem repeatedly or infer that no device was created.
+
+Runtime scope is durable and applies to discovery, live commands, presence and
+notification recipients. Extending a scope also updates command admission on an
+already connected phone. Agent events predating the Runtime grant are not
+backfilled. Scoped devices can list and revoke only their own device session.
+Existing/operator-created sessions retain owner scope. Operator invitations
+cannot be redeemed with an existing bearer to silently broaden a scoped session.
+Strong phone signatures, approvals and execution authority remain Runtime-owned.

@@ -1,3 +1,4 @@
+import { hasDeviceRuntimeAccess } from '../auth/auth-device-scope.mjs';
 import { projectNotificationDestination } from './notification-destination.mjs';
 import { randomUUID } from 'node:crypto';
 import { notificationCursor } from './notification-input.mjs';
@@ -25,6 +26,7 @@ export class NotificationStore {
 
   /** Caller must already hold the durable transaction. */
   recordInTransaction(event, queueDelivery) {
+    if (!hasDeviceRuntimeAccess(this.database, event.deviceId, event.runtimeId, this.now(), event.createdAt)) return null;
     const device = this.database.prepare('SELECT expires_at FROM devices WHERE id = ? AND expires_at > ?')
       .get(event.deviceId, this.now());
     if (!device) return null;

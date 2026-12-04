@@ -1,26 +1,18 @@
-import { randomBytes } from 'node:crypto';
 import { resolve, join } from 'node:path';
-import { digestToken } from '../auth/runtime-credentials.mjs';
 import { validateConfiguration } from '../config/config-validation.mjs';
 import { writePrivateInstallation } from './setup-files.mjs';
 import { AuthService } from '../auth/auth.mjs';
+import { createRuntimeInvitation } from './runtime-invitation.mjs';
 
 export function prepareInstallation(options) {
-  const runtimeToken = randomBytes(32).toString('base64url');
+  const invitation = createRuntimeInvitation(options.runtimeId, options.origin);
   const config = validateConfiguration({
     publicOrigin: options.origin,
     port: options.port ?? 8788,
     stateDirectory: './state',
-    runtimeGrants: [{ runtimeId: options.runtimeId, tokenSha256: digestToken(runtimeToken),
-      allowedModes: ['ask'] }],
+    runtimeGrants: [invitation.grant],
   });
-  const bridge = new URL('/agent-bridge', config.publicOrigin);
-  bridge.protocol = 'wss:';
-  return {
-    config,
-    runtimeConnection: { runtimeId: config.runtimeGrants[0].runtimeId,
-      agentBridgeUrl: bridge.href, runtimeToken },
-  };
+  return { config, runtimeConnection: invitation.runtimeConnection };
 }
 
 // Local operator only. No files, accounts, servers, or mail are modified elsewhere.

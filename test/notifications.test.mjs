@@ -1,3 +1,4 @@
+import { removeRuntimePairingSchema } from './runtime-pairing-schema-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AuthDatabase } from '../src/auth/auth-database.mjs';
@@ -212,6 +213,7 @@ test('schema v1 migrates without losing device tokens, owner identity or pending
   for (const table of ['request_ownership', 'notification_preview_keys', 'notification_outbox', 'notification_registrations', 'notifications']) {
     f.database.prepare(`DROP TABLE ${table}`).run();
   }
+  removeRuntimePairingSchema(f.database);
   f.database.prepare('PRAGMA user_version = 1').run();
   f.database.prepare('DROP TABLE notification_client_capabilities').run();
   f.database.prepare('DROP TABLE agent_notification_receipts').run();
@@ -221,6 +223,6 @@ test('schema v1 migrates without losing device tokens, owner identity or pending
     assert.equal(migrated.ownerId, owner); assert.equal(migrated.tokenSalt, salt);
     assert.equal(auth.authenticate(device.token).sessionId, device.session.id);
     assert.ok(auth.redeemPairing(pending, 'fixture').token);
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 5);
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 7);
   } finally { auth.close(); migrated.close(); }
 });

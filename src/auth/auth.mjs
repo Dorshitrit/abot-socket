@@ -1,6 +1,8 @@
 import { AuthDatabase } from './auth-database.mjs';
 import { AuthPairingStore } from './auth-pairing.mjs';
 import { AuthSessionStore } from './auth-sessions.mjs';
+import { AuthRuntimePairingStore } from './auth-runtime-pairing.mjs';
+import { AuthError } from './auth-limits.mjs';
 
 export { AuthError } from './auth-limits.mjs';
 
@@ -9,14 +11,16 @@ export class AuthService {
   #database;
   #pairing;
   #sessions;
+  #runtimePairing;
   #ownsDatabase;
 
-  constructor({ stateDirectory, database, now = Date.now } = {}) {
+  constructor({ stateDirectory, database, now = Date.now, runtimeIds } = {}) {
     if (typeof now !== 'function') throw new TypeError('An authentication clock is required');
     this.#ownsDatabase = database === undefined;
     this.#database = database ?? new AuthDatabase(stateDirectory);
     try {
       this.#pairing = new AuthPairingStore({ database: this.#database, now });
+      this.#runtimePairing = new AuthRuntimePairingStore({ database: this.#database, now, runtimeIds });
       this.#sessions = new AuthSessionStore({ database: this.#database, now });
     } catch (error) {
       if (this.#ownsDatabase) this.#database.close();
@@ -25,7 +29,14 @@ export class AuthService {
   }
 
   createPairing() { return this.#pairing.create(); }
-  redeemPairing(input, sourceId) { return this.#pairing.redeem(input, sourceId); }
+  createRuntimePairing(runtimeId) { return this.#runtimePairing.create(runtimeId); }
+  isRuntimePairingPending(pairingId) { return this.#runtimePairing.isPending(pairingId); }
+  redeemPairing(input, sourceId, token) {
+    if (token !== undefined && !this.authenticate(token)) throw new AuthError('unauthorized', 401);
+    if (this.#runtimePairing.owns(input)) return this.#runtimePairing.redeem(input, sourceId, token);
+    if (token !== undefined) throw new AuthError('pairing_scope_mismatch', 403);
+    return this.#pairing.redeem(input, sourceId);
+  }
   authenticate(token) { return this.#sessions.authenticate(token); }
   listSessions(principal) { return this.#sessions.list(principal); }
   revoke(principal, sessionId) { return this.#sessions.revoke(principal, sessionId); }
@@ -35,6 +46,7 @@ export class AuthService {
 
   prune() {
     this.#pairing.prune();
+    this.#runtimePairing.prune();
     this.#sessions.prune();
   }
 

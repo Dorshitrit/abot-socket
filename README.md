@@ -15,7 +15,7 @@ guide for installing the command, preparing a server, connecting a runtime and
 pairing the app by QR or manual entry.
 
 ```sh
-npm install --global @abot-ai/socket@0.3.0
+npm install --global @abot-ai/socket@0.4.0
 abot-socket setup
 ```
 
@@ -90,11 +90,18 @@ live delivery; it never automatically resends an interrupted request. The relay
 host is trusted and can read routed content; transport encryption is not end-to-end
 encryption.
 
+The coordinated Runtime 2.6.0 phone-authority transport adds endpoint signatures
+for remote commands and responses. Socket forwards their exact signed JSON;
+the runtime, using a locally paired phone identity, owns execution authorization.
+This does not encrypt relay-visible content or upgrade an existing runtime.
+See [the transport contract](docs/PROTOCOL.md#phone-authority-transport).
+
 Notification metadata, pending deliveries and durable request ownership share the
-private SQLite state. Version 0.3.0 migrates schemas v1 through v4 to v5 without replacing
-paired devices. Back up the private state and matching code while stopped before
-upgrading. Older binaries cannot open v5; rollback requires the matching state
-backup and old code together. See [migration](docs/MIGRATION.md#agent-notification-schema-upgrade)
+private SQLite state. Version 0.4.0 upgrades existing schemas to v7 without replacing
+paired devices, and adds one-use computer invitations followed by key authentication.
+Back up private state and matching code while stopped before upgrading. Older
+binaries cannot open v7; restoring old state after enrollment can revive bearer
+credentials and is not supported. See [migration](docs/MIGRATION.md#runtime-identity-schema-upgrade)
 and [notification protocol and delivery](docs/PROTOCOL.md#notifications).
 
 ## Source layout
@@ -141,3 +148,14 @@ open loopback HTTP and WebSocket listeners; they do not connect to a live runtim
 or send email. Run them only in an environment permitted for that local traffic.
 Passing these tests does not establish proxy correctness,
 or compatibility with a separately installed client/runtime version.
+
+### Unified phone pairing
+
+A compatible Runtime imports its existing Socket connection JSON, then displays
+one locally generated QR containing the weak Socket invitation and the strong
+Runtime invitation. Socket grants the phone transport access only to that
+computer. Scanning another computer's QR extends the same phone session; the
+Runtime independently verifies the phone identity for remote execution. The
+strong invitation secret never reaches Socket. Existing operator pairing remains
+available. See [the wire contract](docs/PROTOCOL.md#runtime-issued-scoped-phone-pairing)
+and [schema v6 migration](docs/MIGRATION.md#scoped-phone-pairing-schema-upgrade).
